@@ -4,7 +4,7 @@
 
 Vẽ năm mô hình trong chuỗi, seed 42; file csv kèm theo có thêm các seed khác của + AG và + TPP.
 MAE là val nhanh lúc train: 5 lát cố định mỗi bệnh nhân val, trung bình theo bệnh nhân (không phải val toàn volume).
-Trục y ngắt quãng (Y_LOW, Y_HIGH) để hiện đủ điểm vọt của pix2pix mà không ép phẳng các đường còn lại.
+Giá trị vượt Y_MAX nằm ngoài khung, ghi số thật ở mép trên.
 """
 
 import argparse
@@ -21,7 +21,7 @@ MODELS = {
     "+ AG": (["unet2d_gn_ag_2026*", "unet2d_gn_ag_s[0-9]_*"], "#f47230", "s"),
     "+ TPP": (["unet2d_gn_ag_mvp_2026*", "unet2d_gn_ag_mvp_s[0-9]_*"], "#257de0", "o"),
 }
-Y_LOW, Y_HIGH = (65, 126), (196, 214)  # HU, hai đoạn của trục y
+Y_MAX = 126
 
 
 def load_curves(root: Path, patterns: list[str]) -> pd.DataFrame:
@@ -50,30 +50,24 @@ def main():
                          "axes.edgecolor": "#8a8a8a", "axes.labelcolor": "#222222", "xtick.color": "#444444",
                          "ytick.color": "#444444"})
     curves = {m: load_curves(Path(args.runs), pats) for m, (pats, _, _) in MODELS.items()}
-    fig, (top, a) = plt.subplots(2, 1, sharex=True, figsize=(6.4, 4.4),
-                                 gridspec_kw={"height_ratios": [Y_HIGH[1] - Y_HIGH[0], Y_LOW[1] - Y_LOW[0]], "hspace": 0.07})
+    fig, a = plt.subplots(figsize=(6.4, 3.9))
 
     for name, df in curves.items():
         _, color, marker = MODELS[name]
         y = df.iloc[:, 0]
-        for ax in (top, a):
-            ax.plot(df.index / 1000, y, color=color, marker=marker, ms=6.5, lw=2, mec="white", mew=0.8, label=name, zorder=3)
+        a.plot(df.index / 1000, y, color=color, marker=marker, ms=6.5, lw=2, mec="white", mew=0.8,
+               label=name, zorder=3)
+        for step, v in y[y > Y_MAX].items():
+            a.annotate(f"↑ {v:.0f}", (step / 1000, Y_MAX), xytext=(0, -3), textcoords="offset points", ha="center",
+                       va="top", fontsize=10.5, color="#222222", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=5)
         print(f"{name}: {df.shape[1]} run, step cuối " + ", ".join(f"{v:.2f}" for v in df.iloc[-1]))
-    a.set_ylim(*Y_LOW)
-    top.set_ylim(*Y_HIGH)
-    top.set_yticks([200, 210])
+    a.set_ylim(65, Y_MAX)
     a.set_xlabel("Optimizer steps (×1000)")
     a.set_ylabel("Validation MAE (HU)")
     a.set_xticks(np.arange(1, 11))
-    for ax in (top, a):
-        ax.grid(axis="y", color="#e3e3e3", lw=0.8)
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right"]].set_visible(False)
-    top.spines["bottom"].set_visible(False)
-    top.tick_params(axis="x", length=0)
-    cut = {"marker": [(-1, -0.6), (1, 0.6)], "ms": 9, "ls": "none", "color": "#666666", "mew": 1.2, "clip_on": False}
-    top.plot([0], [0], transform=top.transAxes, **cut)  # dấu ngắt trục
-    a.plot([0], [1], transform=a.transAxes, **cut)
+    a.grid(axis="y", color="#e3e3e3", lw=0.8)
+    a.set_axisbelow(True)
+    a.spines[["top", "right"]].set_visible(False)
     a.legend(frameon=False, fontsize=11.5, ncol=5, loc="upper center", bbox_to_anchor=(0.46, -0.17), columnspacing=1.2,
              handlelength=1.7, handletextpad=0.4)
     out = Path(args.out)
