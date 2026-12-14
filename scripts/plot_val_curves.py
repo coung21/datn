@@ -46,20 +46,20 @@ def main():
     p.add_argument("--out", default="outputs/hinh_huan_luyen/val_mae_curves")
     args = p.parse_args()
 
-    plt.rcParams.update({"pdf.fonttype": 42, "font.family": ["Liberation Serif", "DejaVu Serif"], "font.size": 12,
+    plt.rcParams.update({"pdf.fonttype": 42, "font.family": ["Liberation Serif", "DejaVu Serif"], "font.size": 14,
                          "axes.edgecolor": "#8a8a8a", "axes.labelcolor": "#222222", "xtick.color": "#444444",
                          "ytick.color": "#444444"})
     curves = {m: load_curves(Path(args.runs), pats) for m, (pats, _, _) in MODELS.items()}
-    fig, a = plt.subplots(figsize=(6.4, 3.9))
+    fig, a = plt.subplots(figsize=(7.6, 5.0))
 
     for name, df in curves.items():
         _, color, marker = MODELS[name]
         y = df.iloc[:, 0]
-        a.plot(df.index / 1000, y, color=color, marker=marker, ms=6.5, lw=2, mec="white", mew=0.8,
+        a.plot(df.index / 1000, y, color=color, marker=marker, ms=8, lw=2.3, mec="white", mew=0.8,
                label=name, zorder=3)
         for step, v in y[y > Y_MAX].items():
             a.annotate(f"↑ {v:.0f}", (step / 1000, Y_MAX), xytext=(0, -3), textcoords="offset points", ha="center",
-                       va="top", fontsize=10.5, color="#222222", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=5)
+                       va="top", fontsize=12.5, color="#222222", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=5)
         print(f"{name}: {df.shape[1]} run, step cuối " + ", ".join(f"{v:.2f}" for v in df.iloc[-1]))
     a.set_ylim(65, Y_MAX)
     a.set_xlabel("Optimizer steps (×1000)")
@@ -68,7 +68,7 @@ def main():
     a.grid(axis="y", color="#e3e3e3", lw=0.8)
     a.set_axisbelow(True)
     a.spines[["top", "right"]].set_visible(False)
-    a.legend(frameon=False, fontsize=11.5, ncol=5, loc="upper center", bbox_to_anchor=(0.46, -0.17), columnspacing=1.2,
+    a.legend(frameon=False, fontsize=13.5, ncol=5, loc="upper center", bbox_to_anchor=(0.46, -0.17), columnspacing=1.2,
              handlelength=1.7, handletextpad=0.4)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
