@@ -2,7 +2,7 @@
 
     python -m scripts.plot_val_curves [--runs outputs/runs] [--out outputs/hinh_huan_luyen/val_mae_curves]
 
-(a) năm mô hình trong chuỗi, seed 42; (b) + AG và + TPP, trung bình và khoảng min-max của 5 seed.
+Vẽ năm mô hình trong chuỗi, seed 42; file csv kèm theo có thêm các seed khác của + AG và + TPP.
 MAE là val nhanh lúc train: 5 lát cố định mỗi bệnh nhân val, trung bình theo bệnh nhân (không phải val toàn volume).
 Giá trị vượt Y_MAX nằm ngoài khung, ghi số thật ở mép trên.
 """
@@ -50,7 +50,7 @@ def main():
                          "axes.edgecolor": "#8a8a8a", "axes.labelcolor": "#222222", "xtick.color": "#444444",
                          "ytick.color": "#444444"})
     curves = {m: load_curves(Path(args.runs), pats) for m, (pats, _, _) in MODELS.items()}
-    fig, (a, b) = plt.subplots(1, 2, figsize=(9.2, 3.9), gridspec_kw={"width_ratios": [1.15, 1]})
+    fig, a = plt.subplots(figsize=(6.4, 3.9))
 
     for name, df in curves.items():
         _, color, marker = MODELS[name]
@@ -60,25 +60,16 @@ def main():
         for step, v in y[y > Y_MAX].items():
             a.annotate(f"↑ {v:.0f}", (step / 1000, Y_MAX), xytext=(0, -3), textcoords="offset points", ha="center",
                        va="top", fontsize=10.5, color="#222222", bbox={"fc": "white", "ec": "none", "pad": 1}, zorder=5)
-        if df.shape[1] > 1:
-            x, mean = df.index / 1000, df.mean(axis=1)
-            b.fill_between(x, df.min(axis=1), df.max(axis=1), color=color, alpha=0.2, lw=0, zorder=2)
-            b.plot(x, mean, color=color, marker=marker, ms=6.5, lw=2, mec="white", mew=0.8, label=name, zorder=3)
         print(f"{name}: {df.shape[1]} run, step cuối " + ", ".join(f"{v:.2f}" for v in df.iloc[-1]))
     a.set_ylim(65, Y_MAX)
-    b.set_ylim(66, 96)
-    for ax, title in ((a, "(a) All models, one seed"), (b, "(b) + AG and + TPP, five seeds")):
-        ax.set_title(title, fontsize=13, fontweight="bold", loc="left")
-        ax.set_xlabel("Optimizer steps (×1000)")
-        ax.set_ylabel("Validation MAE (HU)")
-        ax.set_xticks(np.arange(1, 11))
-        ax.grid(axis="y", color="#e3e3e3", lw=0.8)
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right"]].set_visible(False)
-    a.legend(frameon=False, fontsize=11, ncol=5, loc="upper center", bbox_to_anchor=(0.5, -0.2), columnspacing=1.0,
-             handlelength=1.6, handletextpad=0.4)
-    b.legend(frameon=False, fontsize=11, ncol=2, loc="upper center", bbox_to_anchor=(0.5, -0.2), handlelength=1.6)
-    fig.tight_layout(w_pad=2)
+    a.set_xlabel("Optimizer steps (×1000)")
+    a.set_ylabel("Validation MAE (HU)")
+    a.set_xticks(np.arange(1, 11))
+    a.grid(axis="y", color="#e3e3e3", lw=0.8)
+    a.set_axisbelow(True)
+    a.spines[["top", "right"]].set_visible(False)
+    a.legend(frameon=False, fontsize=11.5, ncol=5, loc="upper center", bbox_to_anchor=(0.46, -0.17), columnspacing=1.2,
+             handlelength=1.7, handletextpad=0.4)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     for ext in ("png", "pdf"):
