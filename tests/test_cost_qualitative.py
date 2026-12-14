@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from scripts.make_qualitative import draw, middle_index, select_patients, take_view
+from scripts.make_qualitative import draw, gain_index, middle_index, select_patients, take_view
 from scripts.measure_cost import count_flops, count_params, pick_patients
 from src.models import UNet2D
 
@@ -44,9 +44,25 @@ def test_views():
     assert take_view(vol, "axial", 1).shape == (3, 4)
     cor = take_view(vol, "coronal", 2)
     assert cor.shape == (2, 4) and (cor[0] == vol[1, 2]).all()
+    sag = take_view(vol, "sagittal", 3)
+    assert sag.shape == (2, 3) and (sag[0] == vol[1, :, 3]).all()
     mask = np.zeros((6, 5, 5), np.uint8)
     mask[2:5, 1:3] = 1
     assert middle_index(mask, 0) == 3 and middle_index(mask, 1) == 2
+
+
+def test_gain_index_bone_and_skip_mid():
+    ct = np.zeros((4, 4, 40), np.int16)
+    ct[:, :, 8:32] = 500  # xương ở x 8..31
+    ref = ct.copy()
+    ref[:, :, 34] += 90   # cải thiện lớn nhất ở lát không có xương, rồi ở giữa, rồi ở x = 28
+    ref[:, :, 20] += 60
+    ref[:, :, 28] += 30
+    d = {"mask": np.ones_like(ct, np.uint8), "ct": ct, "sct_0": ref, "sct_1": ct}
+    kw = dict(trim=0.0, smooth=1)
+    assert gain_index(d, 2, 0, 1, **kw) == 34
+    assert gain_index(d, 2, 0, 1, bone_from=0.5, **kw) == 20
+    assert gain_index(d, 2, 0, 1, bone_from=0.5, skip_mid=0.3, **kw) == 28
 
 
 def test_draw_writes_figures(tmp_path):
@@ -61,7 +77,7 @@ def test_draw_writes_figures(tmp_path):
         ct = rng.integers(-1000, 1500, mask.shape).astype(np.int16)
         data[pid] = {"mask": mask, "ct": ct, "mr": rng.uniform(-1, 1, mask.shape).astype(np.float16),
                      "sct_0": ct + 50, "sct_1": ct - 50, "spacing": np.asarray(spacing, np.float32)}
-    for view in ("axial", "coronal"):
+    for view in ("axial", "coronal", "sagittal"):
         draw(view, json.loads(json.dumps(info)), data, tmp_path / f"q_{view}")
         assert (tmp_path / f"q_{view}.png").stat().st_size > 0 and (tmp_path / f"q_{view}.pdf").exists()
 

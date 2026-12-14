@@ -9,7 +9,7 @@ Bước 1, trên server (cần GPU và data/processed): chọn bệnh nhân, d�
         --model "Multi-view" outputs/runs/unet2d_gn_ag_mv_<...> \
         --ref "GN + AG" --new "Multi-view" [--patients ID ...] --out outputs/hinh_dinh_tinh
 
-Bước 2, ở local (chỉ cần các npz): vẽ hình axial và coronal, mỗi hướng 1 hình toàn lát và 1 hình phóng to
+Bước 2, ở local (chỉ cần các npz): vẽ hình axial, coronal và sagittal, mỗi hướng 1 hình toàn lát và 1 hình phóng to
 (ZOOM_MM mm quanh chỗ --new giảm sai số nhiều nhất so với --ref trên lát đó). Có thêm hàng hiệu sai số
 |e_mô hình| - |e_ref| (xanh: tốt hơn --ref).
 
@@ -31,6 +31,7 @@ import pandas as pd
 
 CT_WINDOW = (-1000, 1500)  # HU
 ERR_LIMIT = 300            # HU, thang bản đồ sai số
+VIEW_AXIS = {"axial": 0, "coronal": 1, "sagittal": 2}  # trục [z, y, x] vuông góc với mặt cắt
 REGION_NAMES = {"brain": "brain", "pelvis": "pelvis"}
 
 
@@ -64,8 +65,10 @@ def middle_index(mask: np.ndarray, axis: int) -> int:
 
 
 def take_view(vol: np.ndarray, view: str, index: int) -> np.ndarray:
-    """Lát 2D từ volume [z, y, x]: axial -> [y, x], coronal -> [z, x] (z tăng lên trên)."""
-    return vol[index] if view == "axial" else vol[::-1, index]
+    """Lát 2D từ volume [z, y, x]: axial -> [y, x], coronal -> [z, x], sagittal -> [z, y] (z tăng lên trên)."""
+    if view == "axial":
+        return vol[index]
+    return vol[::-1, index] if view == "coronal" else vol[::-1, :, index]
 
 
 def masked_mae(sct: np.ndarray, ct: np.ndarray, mask: np.ndarray) -> float:
@@ -123,9 +126,27 @@ ZOOM_MM = 80              # cạnh vùng phóng to (mm)
 HEAD_FROM = 0.45  # ca não, axial: chỉ xét từ 45% số lát tính từ dưới lên (bỏ vùng cổ, giữ đầu và hộp sọ)
 
 
-def gain_index(d, axis: int, ref: int, new: int, trim: float = 0.15, smooth: int = 7, low_from: float = 0.0) -> int:
+BONE_HU = 200     # HU, ngưỡng xương khi chọn lát
+BONE_FROM = 0.5   # coronal và sagittal: chỉ xét lát có xương >= 50% lát nhiều xương nhất (tránh lát toàn mỡ, vành tai)
+SKIP_MID = 0.3    # ca chậu, sagittal: bỏ 30% bề ngang ở giữa thân, lấy lát qua khớp háng (tránh vùng sinh dục)
+
+
+def pick_gain_slice(view: str, pid: str, d, ref: int, new: int) -> int:
+    """gain_index với điều kiện chọn lát theo mặt cắt và vùng."""
+    brain = parse_region(pid) == "brain"
+    index = gain_index(d, VIEW_AXIS[view], ref, new, low_from=HEAD_FROM if view == "axial" and brain else 0.0,
+                       bone_from=0.0 if view == "axial" else BONE_FROM,
+                       skip_mid=SKIP_MID if view == "sagittal" and not brain else 0.0)
+    print(f"{pid} {view}: lát {index}")
+    return index
+
+
+def gain_index(d, axis: int, ref: int, new: int, trim: float = 0.15, smooth: int = 7, low_from: float = 0.0,
+               bone_from: float = 0.0, skip_mid: float = 0.0) -> int:
     """Lát theo trục axis mà --new giảm MAE nhiều nhất so với --ref (trung bình trượt `smooth` lát),
-    chỉ xét lát có diện tích mask >= 50% lớn nhất và bỏ `trim` mỗi đầu (lát biên thiếu ngữ cảnh)."""
+    chỉ xét lát có diện tích mask >= 50% lớn nhất và bỏ `trim` mỗi đầu (lát biên thiếu ngữ cảnh).
+    bone_from > 0: chỉ xét lát có số điểm xương trong CT >= bone_from lần lát nhiều xương nhất.
+    skip_mid > 0: bỏ phần giữa, rộng skip_mid lần khoảng có mask."""
     from scipy.ndimage import uniform_filter1d
 
     m = d["mask"] > 0
@@ -139,19 +160,25 @@ def gain_index(d, axis: int, ref: int, new: int, trim: float = 0.15, smooth: int
     ok = area >= 0.5 * area.max()
     ok[:idx[0] + max(k, int(low_from * len(idx)))] = False
     ok[idx[-1] - k + 1:] = False
+    if skip_mid > 0:
+        c, half = (idx[0] + idx[-1]) / 2, skip_mid * len(idx) / 2
+        ok &= np.abs(np.arange(len(ok)) - c) > half
+    if bone_from > 0:
+        bone = (m & (ct > BONE_HU)).sum(other)
+        ok &= bone >= bone_from * bone[ok].max()
     return int(np.argmax(np.where(ok, g, -np.inf)))
 
 
 def slice_panel(view: str, pid: str, d, n_models: int, index: int | None = None) -> dict:
     """Lát `index` (mặc định lát giữa theo mask) của 1 bệnh nhân, cắt sát khung mask: MR, CT, các sCT và tỉ lệ khung."""
     sx, sy, sz = (float(s) for s in d["spacing"])
-    axis = 0 if view == "axial" else 1
-    index = middle_index(d["mask"], axis) if index is None else index
+    index = middle_index(d["mask"], VIEW_AXIS[view]) if index is None else index
     cut = lambda v: take_view(np.asarray(v), view, index)  # noqa: E731
     mask = cut(d["mask"]) > 0
     ys, xs = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
     box = (slice(ys[0], ys[-1] + 1), slice(xs[0], xs[-1] + 1))
-    return {"pid": pid, "aspect": sy / sx if view == "axial" else sz / sx, "px_mm": (sy if view == "axial" else sz, sx),
+    row_mm, col_mm = {"axial": (sy, sx), "coronal": (sz, sx), "sagittal": (sz, sy)}[view]
+    return {"pid": pid, "aspect": row_mm / col_mm, "px_mm": (row_mm, col_mm),
             "mask": mask[box], "mr": cut(d["mr"]).astype(np.float32)[box], "ct": cut(d["ct"]).astype(np.float32)[box],
             "sct": [cut(d[f"sct_{i}"]).astype(np.float32)[box] for i in range(n_models)]}
 
@@ -197,9 +224,7 @@ def draw(view: str, info: dict, data: dict, out_stem: Path, zoom: bool = False, 
     for pid in pids:
         index = None
         if slice_by == "gain" and ref is not None:
-            head = HEAD_FROM if view == "axial" and parse_region(pid) == "brain" else 0.0
-            index = gain_index(data[pid], 0 if view == "axial" else 1, ref, new, low_from=head)
-            print(f"{pid} {view}: lát {index}")
+            index = pick_gain_slice(view, pid, data[pid], ref, new)
         pn = slice_panel(view, pid, data[pid], len(labels), index)
         if zoom:
             pn = crop_panel(pn, zoom_box(pn, ref, new))
@@ -278,8 +303,7 @@ def draw_boxed(view: str, info: dict, data: dict, out_stem: Path, slice_by: str 
     n_col = 2 + len(labels)
     rows, ratios = [], []
     for pid in pids:
-        head = HEAD_FROM if view == "axial" and parse_region(pid) == "brain" else 0.0
-        index = gain_index(data[pid], 0 if view == "axial" else 1, ref, new, low_from=head) if slice_by == "gain" else None
+        index = pick_gain_slice(view, pid, data[pid], ref, new) if slice_by == "gain" else None
         full = slice_panel(view, pid, data[pid], len(labels), index)
         box = zoom_box(full, ref, new)
         zoom = crop_panel(full, box)
@@ -364,12 +388,18 @@ def plot(args):
     d = Path(args.dir)
     info = json.loads((d / "info.json").read_text())
     data = {pid: np.load(d / f"{pid}.npz") for pid in info["patients"]}
-    for view in ("axial", "coronal"):
-        draw(view, info, data, d / f"qualitative_{view}", slice_by=args.slice)
+    out = Path(args.out or d)
+    out.mkdir(parents=True, exist_ok=True)
+    for view in args.views:
+        if "full" in args.kinds:
+            draw(view, info, data, out / f"qualitative_{view}", slice_by=args.slice)
         if info.get("ref") in info["labels"]:
-            draw(view, info, data, d / f"qualitative_{view}_zoom", zoom=True, slice_by=args.slice)
-            draw_boxed(view, info, data, d / f"qualitative_{view}_boxed", slice_by=args.slice)
-            draw_boxed(view, info, data, d / f"qualitative_{view}_compact", slice_by=args.slice, compact=True)
+            if "zoom" in args.kinds:
+                draw(view, info, data, out / f"qualitative_{view}_zoom", zoom=True, slice_by=args.slice)
+            if "boxed" in args.kinds:
+                draw_boxed(view, info, data, out / f"qualitative_{view}_boxed", slice_by=args.slice)
+            if "compact" in args.kinds:
+                draw_boxed(view, info, data, out / f"qualitative_{view}_compact", slice_by=args.slice, compact=True)
 
 
 def main():
@@ -387,6 +417,10 @@ def main():
     q.add_argument("--dir", default="outputs/hinh_dinh_tinh")
     q.add_argument("--slice", choices=["middle", "gain"], default="middle",
                    help="middle: lát giữa theo mask; gain: lát --new cải thiện nhiều nhất so với --ref (bỏ 15%% mỗi đầu)")
+    q.add_argument("--views", nargs="+", choices=list(VIEW_AXIS), default=list(VIEW_AXIS))
+    q.add_argument("--kinds", nargs="+", choices=["full", "zoom", "boxed", "compact"],
+                   default=["full", "zoom", "boxed", "compact"])
+    q.add_argument("--out", default=None, help="thư mục ghi hình (mặc định: --dir)")
     q.set_defaults(func=plot)
     args = p.parse_args()
     if args.cmd == "export":
