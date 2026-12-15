@@ -25,6 +25,7 @@ data:
   mr_percentiles: [0.5, 99.5]       # tính trong mask, theo từng volume -> [-1, 1]
   pad_value: -1.0                   # MR/CT sau chuẩn hóa; mask pad 0
   hflip: 0.5
+  flip_mode: width                  # width: lật trục W; slab: đảo thứ tự lát (dữ liệu sagittal)
   val_slices_per_patient: 5
   num_workers: 4
   pin_memory: true

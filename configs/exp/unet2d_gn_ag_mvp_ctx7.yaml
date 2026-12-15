@@ -1,0 +1,11 @@
+# Ablation số lát của TPP (unet2d_gn_ag_mvp dùng 9 lát): khối 7 lát MR (context_slices 3, ±3 lát cách δ).
+# U-Net chính vẫn nhận 3 lát giữa; conv gộp trục z của nhánh TPP thành 7x1x1. Còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_ctx7
+data:
+  context_slices: 3
+model:
+  in_channels: 7
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true

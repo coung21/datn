@@ -6,7 +6,9 @@ Mỗi mẫu là 1 lát axial z:
     mask : [1, H, W]
 Giá trị MR/CT đã chuẩn hóa về [-1, 1].
 
-mode="train": pad lên patch_size (giá trị nền), crop ngẫu nhiên có tâm trong mask, lật ngang.
+mode="train": pad lên patch_size (giá trị nền), crop ngẫu nhiên có tâm trong mask, lật ngang
+(flip_mode="width": lật trục W; "slab": đảo thứ tự lát trong khối, dùng khi lát là sagittal để vẫn là lật trái-phải).
+Dữ liệu có thể đã được chuyển trục (scripts/make_plane_data.py): khi đó "lát" là coronal/sagittal, meta tự nhất quán.
 mode="val"  : val_slices_per_patient lát cố định mỗi bệnh nhân, trả nguyên lát (chạy sliding window).
 """
 
@@ -72,7 +74,8 @@ def build_dataset(cfg: dict, ids: list[str], mode: str) -> "SliceDataset":
     return SliceDataset(
         d["processed_dir"], ids, mode=mode,
         patch_size=d["patch_size"], context_slices=d["context_slices"], context_mm=d["context_mm"],
-        min_foreground=d["min_foreground"], hflip=d["hflip"], ct_clip=d["ct_clip"],
+        min_foreground=d["min_foreground"], hflip=d["hflip"], flip_mode=d.get("flip_mode", "width"),
+        ct_clip=d["ct_clip"],
         mr_percentiles=d["mr_percentiles"], pad_value=d["pad_value"],
         val_slices_per_patient=d["val_slices_per_patient"],
     )
@@ -89,6 +92,7 @@ class SliceDataset(Dataset):
         context_mm: float = 2.0,
         min_foreground: float = 0.1,
         hflip: float = 0.5,
+        flip_mode: str = "width",
         ct_clip=CT_CLIP,
         mr_percentiles=(0.5, 99.5),
         pad_value: float = -1.0,
@@ -103,6 +107,8 @@ class SliceDataset(Dataset):
         self.context_mm = context_mm
         self.min_foreground = min_foreground
         self.hflip = hflip
+        assert flip_mode in ("width", "slab"), flip_mode
+        self.flip_mode = flip_mode
         self.ct_clip = tuple(ct_clip)
         self.mr_keys = tuple(str(float(p)) for p in mr_percentiles)
         self.pad_value = pad_value
@@ -186,8 +192,10 @@ class SliceDataset(Dataset):
             win = (slice(None), slice(y0, y0 + size), slice(x0, x0 + size))
             mr, ct, mask = mr[win], ct[win], mask[win]
             flip = bool(torch.rand(()) < self.hflip)
-            if flip:
+            if flip and self.flip_mode == "width":
                 mr, ct, mask = mr[..., ::-1], ct[..., ::-1], mask[..., ::-1]
+            elif flip:  # slab: soi gương qua mặt phẳng lát = đảo thứ tự các lát MR trong khối
+                mr = mr[::-1]
             sample.update(origin=(y0, x0), flip=flip)
 
         sample.update(

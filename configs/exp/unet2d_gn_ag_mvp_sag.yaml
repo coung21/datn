@@ -1,0 +1,14 @@
+# Ablation mặt cắt của TPP (unet2d_gn_ag_mvp): U-Net chính học trên lát sagittal thay vì axial.
+# Dữ liệu đã chuyển trục (scripts/make_plane_data.py --plane sagittal): lát là ảnh (z, y), khối 9 lát theo trục x,
+# stride = round(2 mm / 1 mm) = 2. Nhánh TPP giữ nguyên (3 kernel tính theo khung mới). Còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_sag
+data:
+  processed_dir: data/processed_sagittal
+  context_slices: 4
+  flip_mode: slab                   # lật trái-phải = đảo thứ tự lát sagittal trong khối
+model:
+  in_channels: 9
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true

@@ -69,6 +69,8 @@ def save_nifti(hu: np.ndarray, meta: dict, path: Path) -> None:
     """Ghi sCT về đúng kích thước và hình học của ảnh gốc."""
     import SimpleITK as sitk
 
+    if meta.get("slice_axis", "axial") != "axial":
+        raise ValueError("dữ liệu đã chuyển trục (make_plane_data): chưa hỗ trợ ghi nii về hình học gốc")
     full = restore_full_volume(np.round(hu).astype(np.int16), meta, fill=CT_CLIP[0])
     img = sitk.GetImageFromArray(full)
     img.SetSpacing(meta["spacing"])
