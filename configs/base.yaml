@@ -58,6 +58,9 @@ model:                              # UNet 2.5D cổ điển (src/models/unet2d.
   multiview_planes: [axial, coronal, sagittal]   # các mặt cắt có nhánh (ablation: bỏ bớt)
   multiview_fusion: concat          # concat | attention (trọng số theo vị trí cho từng mặt cắt trước khi ghép)
   multiview_pyramid: false         # nhánh multi-view phân cấp: mỗi tầng encoder có F_s riêng (trường nhìn tăng theo tầng)
+  multiview_kernel: planar          # (pyramid) planar: 3 nhánh dẹt theo mặt cắt | full3d: 1 nhánh Conv3d 3x3x3
+  multiview_zpool: conv             # (pyramid) gộp K lát: conv (Conv3d (K,1,1) học được) | mean (trung bình)
+  multiview_inject: all             # (pyramid) all: cộng vào tầng encoder 1..depth-1 và bottleneck | bottleneck
   mednext_kernel: 7                 # block=mednext: kernel depthwise của khối, khối xuống và khối lên
   mednext_expansion: [2, 4, 4, 4, 2]  # hệ số mở rộng R theo tầng 0..depth (cuối là bottleneck)
   mednext_blocks: 2                 # số khối MedNeXt mỗi tầng

@@ -1,0 +1,13 @@
+# Ablation của TPP (unet2d_gn_ag_mvp): nhánh phụ dùng 1 nhánh Conv3d 3x3x3 (cùng số kênh, cùng số tham số conv) thay cho 3 nhánh conv dẹt theo mặt cắt.
+# Còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_conv3d
+data:
+  context_slices: 4
+model:
+  in_channels: 9
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true
+  multiview_kernel: full3d
+  multiview_planes: null            # 1 nhánh 3x3x3, không chia mặt cắt

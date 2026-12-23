@@ -1,0 +1,12 @@
+# Ablation của TPP (unet2d_gn_ag_mvp): gộp 9 lát ở mỗi tầng bằng trung bình (trọng số đều) thay cho Conv3d (9,1,1) học được.
+# Còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_zmean
+data:
+  context_slices: 4
+model:
+  in_channels: 9
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true
+  multiview_zpool: mean

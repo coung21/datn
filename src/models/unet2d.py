@@ -381,15 +381,37 @@ class MultiViewPyramid(nn.Module):
         G_0^p = Stage_0^p(MR),   G_s^p = Stage_s^p(AvgPool3d_(1,2,2)(G_{s-1}^p))      (p: axial | coronal | sagittal)
         F_s = ReLU(GN(Conv3d_(K,1,1)(ReLU(GN(Conv1x1x1([G_s^p for p]))))))
     Stage_s^p: 2 lớp Conv3d kernel mặt cắt p -> GN -> ReLU, c_s = min(branch_ch * 2^s, max_branch) kênh.
-    F_s có min(out_ch * 2^(s-1), max_out) kênh. Tầng 0 chỉ làm đầu vào cho tầng 1 (không trả về)."""
+    F_s có min(out_ch * 2^(s-1), max_out) kênh. Tầng 0 chỉ làm đầu vào cho tầng 1 (không trả về).
+
+    Các tùy chọn ablation (mặc định là TPP):
+    kernel="full3d": thay các nhánh mặt cắt bằng 1 nhánh Conv3d 3x3x3 cùng số kênh c_s (cùng số tham số conv với 3 nhánh
+        dẹt 3 tap, 27 c^2 mỗi lớp); planes khi đó phải để mặc định.
+    z_pool="mean": thay Conv3d_(K,1,1) -> GN -> ReLU gộp trục z bằng trung bình K lát (trọng số đều).
+    out_levels: các tầng s (1..n_levels) cần trả về; tầng khác không dựng khối fuse và trả None (vd chỉ bottleneck)."""
+
+    KERNELS_3D = {"full3d": (3, 3, 3)}
 
     def __init__(self, n_slices: int, branch_ch: int, out_ch: int, n_levels: int, planes=None,
-                 max_branch: int = 128, max_out: int = 256):
+                 max_branch: int = 128, max_out: int = 256, kernel: str = "planar", z_pool: str = "conv",
+                 out_levels=None):
         super().__init__()
-        kernels = MultiViewExtractor.KERNELS
-        planes = list(kernels) if planes is None else list(planes)
+        if kernel not in ("planar", "full3d"):
+            raise ValueError(f"multiview_kernel '{kernel}' không có, chọn planar | full3d")
+        if z_pool not in ("conv", "mean"):
+            raise ValueError(f"multiview_zpool '{z_pool}' không có, chọn conv | mean")
+        if kernel == "full3d":
+            if planes is not None:
+                raise ValueError("multiview_kernel=full3d không dùng cùng multiview_planes")
+            kernels, planes = self.KERNELS_3D, ["full3d"]
+        else:
+            kernels = MultiViewExtractor.KERNELS
+            planes = list(kernels) if planes is None else list(planes)
         if not planes or len(set(planes)) != len(planes) or any(p not in kernels for p in planes):
             raise ValueError(f"multiview_planes phải là tập con khác rỗng, không lặp của {list(kernels)}: {planes}")
+        self.out_levels = set(range(1, n_levels + 1)) if out_levels is None else set(out_levels)
+        if not self.out_levels or not self.out_levels <= set(range(1, n_levels + 1)):
+            raise ValueError(f"out_levels phải là tập con khác rỗng của 1..{n_levels}: {out_levels}")
+        self.z_pool = z_pool
 
         def conv(i, o, k):
             return [nn.Conv3d(i, o, k, padding=tuple(s // 2 for s in k), bias=False),
@@ -403,19 +425,28 @@ class MultiViewPyramid(nn.Module):
             self.stages.append(nn.ModuleDict(
                 {name: nn.Sequential(*conv(prev, c, kernels[name]), *conv(c, c, kernels[name])) for name in planes}))
             prev = c
-        self.fuse = nn.ModuleList(nn.Sequential(
-            nn.Conv3d(len(planes) * c, o, 1, bias=False), make_norm("group", o), nn.ReLU(inplace=True),
-            nn.Conv3d(o, o, (n_slices, 1, 1), bias=False), make_norm("group", o), nn.ReLU(inplace=True))
-            for c, o in zip(self.branch_channels[1:], self.out_channels))
+        def fuse(c, o):
+            layers = [nn.Conv3d(len(planes) * c, o, 1, bias=False), make_norm("group", o), nn.ReLU(inplace=True)]
+            if z_pool == "conv":
+                layers += [nn.Conv3d(o, o, (n_slices, 1, 1), bias=False), make_norm("group", o), nn.ReLU(inplace=True)]
+            return nn.Sequential(*layers)
+
+        # tầng không trả về: Identity (không tham số) để chỉ số tầng và tên khóa state_dict giữ nguyên
+        self.fuse = nn.ModuleList(fuse(c, o) if s in self.out_levels else nn.Identity()
+                                  for s, (c, o) in enumerate(zip(self.branch_channels[1:], self.out_channels), 1))
         self.down = nn.AvgPool3d((1, 2, 2))
 
     def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
-        """[B, K, H, W] -> [F_1, ..., F_n], F_s: [B, C_s, H/2^s, W/2^s]."""
+        """[B, K, H, W] -> [F_1, ..., F_n], F_s: [B, C_s, H/2^s, W/2^s] (None với tầng ngoài out_levels)."""
         g = {name: b(x.unsqueeze(1)) for name, b in self.stages[0].items()}
         out = []
-        for stage, fuse in zip(self.stages[1:], self.fuse):
+        for s, (stage, fuse) in enumerate(zip(self.stages[1:], self.fuse), 1):
             g = {name: b(self.down(g[name])) for name, b in stage.items()}
-            out.append(fuse(torch.cat(list(g.values()), dim=1)).squeeze(2))
+            if s not in self.out_levels:
+                out.append(None)
+                continue
+            f = fuse(torch.cat(list(g.values()), dim=1))
+            out.append(f.mean(dim=2) if self.z_pool == "mean" else f.squeeze(2))
         return out
 
 
@@ -449,7 +480,8 @@ class UNet2D(nn.Module):
                  region_adagn: bool = False, region_emb_channels: int = 256,
                  multiview_input: bool = False, main_in_channels: int = 3, multiview_branch_channels: int = 16,
                  multiview_channels: int = 64, multiview_planes=None, multiview_fusion: str = "concat",
-                 multiview_pyramid: bool = False, mednext_kernel: int = 7, mednext_expansion=(2, 4, 4, 4, 2),
+                 multiview_pyramid: bool = False, multiview_kernel: str = "planar", multiview_zpool: str = "conv",
+                 multiview_inject: str = "all", mednext_kernel: int = 7, mednext_expansion=(2, 4, 4, 4, 2),
                  mednext_blocks: int = 2, mednext_checkpoint: bool = False):
         super().__init__()
         if block not in BLOCKS:
@@ -468,6 +500,11 @@ class UNet2D(nn.Module):
                              "main_in_channels <= in_channels")
         if multiview_pyramid and (not multiview_input or multiview_fusion != "concat"):
             raise ValueError("multiview_pyramid cần multiview_input=True và multiview_fusion=concat")
+        if multiview_inject not in ("all", "bottleneck"):
+            raise ValueError(f"multiview_inject '{multiview_inject}' không có, chọn all | bottleneck")
+        if (multiview_kernel != "planar" or multiview_zpool != "conv" or multiview_inject != "all") \
+                and not multiview_pyramid:
+            raise ValueError("multiview_kernel / multiview_zpool / multiview_inject chỉ dùng với multiview_pyramid")
         if mixture_head and not structure_guided:
             raise ValueError("mixture_head cần structure_guided=True")
         if mixture_head and out_channels != 1:
@@ -519,15 +556,21 @@ class UNet2D(nn.Module):
                 nn.init.zeros_(proj.bias)
         self.multiview_pyramid = multiview_pyramid
         if multiview_pyramid:
+            # multiview_inject="bottleneck": chỉ cộng F_depth vào bottleneck, tầng encoder 1..depth-1 không nhận gì
+            levels = [depth] if multiview_inject == "bottleneck" else None
             self.mv_extract = MultiViewPyramid(in_channels, multiview_branch_channels, multiview_channels, depth,
-                                               multiview_planes)
-            self.mv_proj = nn.ModuleList(nn.Conv2d(c, ch, 1) for c, ch in zip(self.mv_extract.out_channels, chs[:-1]))
+                                               multiview_planes, kernel=multiview_kernel, z_pool=multiview_zpool,
+                                               out_levels=levels)
+            self.mv_proj = nn.ModuleList(nn.Conv2d(c, ch, 1) if s in self.mv_extract.out_levels else nn.Identity()
+                                         for s, (c, ch) in enumerate(zip(self.mv_extract.out_channels, chs[:-1]), 1))
         elif multiview_input:
             self.mv_extract = MultiViewExtractor(in_channels, multiview_branch_channels, multiview_channels,
                                                  multiview_planes, multiview_fusion)
             self.mv_proj = nn.ModuleList(nn.Conv2d(multiview_channels, ch, 1) for ch in chs[:-1])
         if multiview_input:
             for proj in self.mv_proj:
+                if isinstance(proj, nn.Identity):
+                    continue
                 nn.init.zeros_(proj.weight)
                 nn.init.zeros_(proj.bias)
         self.bottom = stage(depth, chs[-2], chs[-1])
@@ -581,7 +624,9 @@ class UNet2D(nn.Module):
         skips = []
         for s, block in enumerate(self.down):
             if feat is not None and s > 0:
-                x = x + proj[s - 1](self._side_feature(feat, s))
+                side = self._side_feature(feat, s)
+                if side is not None:
+                    x = x + proj[s - 1](side)
             x = block(x)
             skips.append(x)
             x = self.pool[s](x)

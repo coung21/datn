@@ -467,3 +467,37 @@ def test_gn_ag_mvp_mednext_config():
     model = build_model(cfg)
     n = sum(p.numel() for p in model.parameters())
     assert cfg["block"] == "mednext" and 32e6 <= n <= 35e6, f"{n / 1e6:.2f}M"
+
+
+def test_multiview_pyramid_ablations():
+    kw = dict(in_channels=9, base_channels=8, depth=3, norm="group", attention_gates=True, multiview_input=True,
+              multiview_branch_channels=4, multiview_channels=8, multiview_pyramid=True)
+    torch.manual_seed(0)
+    ref = UNet2D(**kw)
+    x = torch.randn(2, 9, 32, 32)
+    # full3d: 1 nhánh 3x3x3, số tham số conv của nhánh bằng 3 nhánh dẹt
+    full = UNet2D(**kw, multiview_kernel="full3d")
+    assert list(full.mv_extract.stages[1]) == ["full3d"]
+    assert full.mv_extract.stages[1]["full3d"][0].kernel_size == (3, 3, 3)
+    n = lambda st: sum(m.weight.numel() for b in st.values() for m in b if isinstance(m, torch.nn.Conv3d))
+    assert n(full.mv_extract.stages[2]) == n(ref.mv_extract.stages[2])
+    assert full(x).shape == (2, 1, 32, 32)
+    # mean: không còn conv (K,1,1), F_s là trung bình theo z
+    mean = UNet2D(**kw, multiview_zpool="mean")
+    assert not any(isinstance(m, torch.nn.Conv3d) and m.kernel_size[0] == 9 for m in mean.mv_extract.modules())
+    assert [tuple(f.shape) for f in mean.mv_extract(x)] == [(2, 8, 16, 16), (2, 16, 8, 8), (2, 32, 4, 4)]
+    # bottleneck: chỉ tầng cuối, encoder 1..depth-1 không nhận
+    bn = UNet2D(**kw, multiview_inject="bottleneck")
+    feats = bn.mv_extract(x)
+    assert feats[0] is None and feats[1] is None and feats[2].shape == (2, 32, 4, 4)
+    assert [type(p).__name__ for p in bn.mv_proj] == ["Identity", "Identity", "Conv2d"]
+    bn(x).mean().backward()
+    assert bn.mv_proj[2].weight.grad.abs().sum() > 0
+    # mặc định giữ nguyên state_dict của TPP
+    assert set(UNet2D(**kw, multiview_kernel="planar", multiview_zpool="conv", multiview_inject="all")
+               .state_dict()) == set(ref.state_dict())
+    for bad in (dict(multiview_kernel="x"), dict(multiview_zpool="max"), dict(multiview_inject="skip"),
+                dict(multiview_kernel="full3d", multiview_planes=["axial"]),
+                dict(multiview_pyramid=False, multiview_inject="bottleneck")):
+        with pytest.raises(ValueError):
+            UNet2D(**(kw | bad))

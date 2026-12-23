@@ -1,0 +1,12 @@
+# Ablation của TPP (unet2d_gn_ag_mvp): chỉ cộng đặc trưng TPP vào bottleneck, tầng encoder 1-3 không nhận gì.
+# Còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_bneck
+data:
+  context_slices: 4
+model:
+  in_channels: 9
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true
+  multiview_inject: bottleneck
