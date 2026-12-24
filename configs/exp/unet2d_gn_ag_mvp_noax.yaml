@@ -1,0 +1,12 @@
+# Ablation theo mặt cắt của nhánh phụ TPP (unet2d_gn_ag_mvp): bỏ nhánh axial (giữ coronal, sagittal).
+# Số kênh mỗi nhánh giữ nguyên; còn lại giữ nguyên mvp.
+run_name: unet2d_gn_ag_mvp_noax
+data:
+  context_slices: 4
+model:
+  in_channels: 9
+  norm: group
+  attention_gates: true
+  multiview_input: true
+  multiview_pyramid: true
+  multiview_planes: [coronal, sagittal]
